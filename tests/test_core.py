@@ -71,7 +71,7 @@ class CoreTests(unittest.TestCase):
             requires = []
 
             def read_text(self, name: str) -> str:
-                return "deb\\n" if name == "INSTALLER" else ""
+                return "deb\n" if name == "INSTALLER" else ""
 
             def locate_file(self, path: str) -> Path:
                 return Path("/usr/lib/python3/dist-packages")
