@@ -547,6 +547,9 @@ def uninstall_app(app: InstalledApp) -> str:
         return result.stdout.strip() or "pip uninstall completed."
     if app.source.startswith("APT"):
         package = str(app.metadata["package"])
+        # Re-run the simulation immediately before the destructive transaction:
+        # package state may have changed since the UI confirmation preview.
+        apt_removal_preview(package)
         if os.geteuid() == 0:
             cmd = ["apt-get", "remove", "--purge", "--yes", "--", package]
         elif shutil.which("pkexec"):
