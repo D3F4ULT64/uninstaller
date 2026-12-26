@@ -25,4 +25,4 @@ jobs:
       - name: Import Qt interface
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -c "import main; print('PySide6 UI import OK')"
+        run: python -c "from PySide6.QtWidgets import QApplication; import main; main.discover_installed_apps = lambda: []; app = QApplication([]); window = main.UninstallerWindow(); print('PySide6 UI construction OK')"
