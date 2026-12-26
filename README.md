@@ -59,7 +59,7 @@ python main.py
 
 - Installed-applications table with search, source filtering, version, and publisher fields.
 - Select an application and scan its declared dependencies and installed reverse-dependencies where the package manager provides that information.
-- Python pip package uninstall for the **Python interpreter running Uninstaller**.
+- Python pip package uninstall for the **Python interpreter running Uninstaller**. Distributions not marked as installed by pip (for example, OS-managed packages) are listed read-only.
 - APT package uninstall with a simulated transaction preview. Packages marked Essential: yes by dpkg are protected. APT's simulation is also checked for essential-package removal before execution.
 - Windows uninstall registry and MSIX discovery. When a selected .exe matches an application's registered icon or uniquely recorded install directory, Uninstaller selects that app's real uninstall record instead of deleting the .exe directly.
 - macOS application-bundle and Homebrew discovery.
@@ -72,7 +72,7 @@ python main.py
 There is no universal operating-system database that records every file an arbitrary installer has created. Uninstaller uses the following evidence, in order:
 
 1. **Native uninstall records:** APT/dpkg, Windows Add/Remove Programs, Windows MSIX, and Homebrew provide managed uninstall operations.
-2. **Python package metadata:** pip distribution metadata exposes declared requirements and other installed distributions that declare the selected package as a requirement.
+2. **Python package metadata:** Python distribution metadata exposes declared requirements and other installed distributions that declare the selected package as a requirement. Only distributions whose INSTALLER metadata says pip can be removed with pip; system-managed distributions are read-only.
 3. **Git worktree:** selecting any file inside a Git worktree targets that repository's root, including its .git directory.
 4. **Explicit manifest:** portable installers can include .uninstaller-manifest.json to list every path they own.
 5. **Loose file:** if none of the above applies, only the selected file is removed.
