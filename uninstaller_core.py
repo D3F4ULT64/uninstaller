@@ -152,12 +152,15 @@ def _discover_pip() -> list[InstalledApp]:
         name = dist.metadata.get("Name")
         if not name:
             continue
+        installer = (dist.read_text("INSTALLER") or "").strip().lower()
+        pip_owned = installer == "pip"
         found.append(InstalledApp(
-            key=f"pip:{_normalize_name(name)}", name=name,
-            version=dist.version or "", publisher=dist.metadata.get("Author", ""),
-            source=f"Python pip ({Path(sys.executable).name})",
-            location=str(dist.locate_file("")), command=(sys.executable, "-m", "pip", "uninstall", "--yes", name),
-            metadata={"package": name, "requires": dist.requires or []},
+            key=f"python:{_normalize_name(name)}", name=name,
+            version=dist.version or "", publisher=dist.metadata.get("Author", "") or "",
+            source=(f"Python pip ({Path(sys.executable).name})" if pip_owned else "Python distribution (system-managed / unknown)"),
+            location=str(dist.locate_file("")), uninstallable=pip_owned,
+            command=(sys.executable, "-m", "pip", "uninstall", "--yes", name) if pip_owned else "",
+            metadata={"package": name, "installer": installer, "requires": dist.requires or []},
         ))
     return found
 
@@ -401,7 +404,7 @@ def _apt_dependency_report(package: str) -> DependencyReport:
 
 def scan_dependencies(app: InstalledApp) -> DependencyReport:
     """Inspect recorded package metadata; never execute the selected program."""
-    if app.source.startswith("Python pip"):
+    if app.source.startswith("Python"):
         return _pip_dependency_report(str(app.metadata.get("package", app.name)))
     if app.source.startswith("APT"):
         return _apt_dependency_report(str(app.metadata["package"]))
@@ -534,7 +537,9 @@ def uninstall_app(app: InstalledApp) -> str:
     """Perform the selected uninstall using its native manager/registered command."""
     if not app.uninstallable:
         raise CommandError("This application has no supported uninstall command.")
-    if app.source.startswith("Python pip"):
+    if app.source.startswith("Python"):
+        if app.metadata.get("installer") != "pip":
+            raise CommandError("This Python distribution is not marked as pip-installed; it is protected from pip removal.")
         cmd = [sys.executable, "-m", "pip", "uninstall", "--yes", str(app.metadata["package"])]
         result = run_command(cmd, timeout=300)
         if result.returncode != 0:
