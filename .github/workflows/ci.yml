@@ -39,4 +39,5 @@ jobs:
       - name: Construct Qt window offscreen
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -c "from PySide6.QtWidgets import QApplication; import main; main.discover_installed_apps = lambda: []; app = QApplication([]); window = main.UninstallerWindow(); print('PySide6 UI construction OK')"
+        run: |
+          python -c 'from PySide6.QtWidgets import QApplication; import main; main.discover_installed_apps = lambda: []; app = QApplication([]); window = main.UninstallerWindow(); print("PySide6 UI construction OK")'
