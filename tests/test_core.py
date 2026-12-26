@@ -51,6 +51,19 @@ class CoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 core.build_file_removal_plan(executable)
 
+
+    def test_apt_discovery_skips_removed_config_only_packages(self) -> None:
+        fake = subprocess.CompletedProcess(
+            args=["dpkg-query"], returncode=0,
+            stdout="installed-app\\t2.0\\tno\\tinstalled\\nremoved-app\\t1.0\\tno\\tconfig-files\\n",
+            stderr="",
+        )
+        with patch.object(core.shutil, "which", return_value="/usr/bin/dpkg-query"), \
+             patch.object(core, "run_command", return_value=fake), \
+             patch.object(core, "_desktop_entries", return_value={}):
+            apps = core._discover_apt()
+        self.assertEqual([app.metadata["package"] for app in apps], ["installed-app"])
+
     def test_essential_apt_package_removal_is_blocked(self) -> None:
         fake = subprocess.CompletedProcess(
             args=["apt-get"], returncode=0,
