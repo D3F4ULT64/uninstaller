@@ -64,6 +64,26 @@ class CoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.apt_removal_preview("foo; rm -rf /")
 
+    def test_non_pip_python_distribution_is_read_only(self) -> None:
+        class FakeDistribution:
+            metadata = {"Name": "os-python-lib", "Author": ""}
+            version = "1.2"
+            requires = []
+
+            def read_text(self, name: str) -> str:
+                return "deb\\n" if name == "INSTALLER" else ""
+
+            def locate_file(self, path: str) -> Path:
+                return Path("/usr/lib/python3/dist-packages")
+
+        with patch.object(core.metadata, "distributions", return_value=[FakeDistribution()]):
+            apps = core._discover_pip()
+        self.assertEqual(len(apps), 1)
+        self.assertFalse(apps[0].uninstallable)
+        self.assertEqual(apps[0].metadata["installer"], "deb")
+        with self.assertRaises(core.CommandError):
+            core.uninstall_app(apps[0])
+
 
 if __name__ == "__main__":
     unittest.main()
