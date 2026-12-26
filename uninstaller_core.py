@@ -121,7 +121,7 @@ def _desktop_entries() -> dict[str, list[tuple[str, str]]]:
 def _discover_apt() -> list[InstalledApp]:
     if not shutil.which("dpkg-query"):
         return []
-    format_string = "-f=" + "$" + "{binary:Package}" + "\t" + "$" + "{Version}" + "\t" + "$" + "{Essential}" + "\n"
+    format_string = "-f=" + "$" + "{binary:Package}" + "\t" + "$" + "{Version}" + "\t" + "$" + "{Essential}" + "\t" + "$" + "{db:Status-Status}" + "\n"
     result = run_command(["dpkg-query", "-W", format_string], timeout=35)
     if result.returncode != 0:
         return []
@@ -134,6 +134,9 @@ def _discover_apt() -> list[InstalledApp]:
         package = bits[0].strip()
         version = bits[1].strip() if len(bits) > 1 else ""
         essential = len(bits) > 2 and bits[2].strip().lower() == "yes"
+        package_status = bits[3].strip().lower() if len(bits) > 3 else "installed"
+        if package_status != "installed":
+            continue
         choices = desktop_map.get(package, [])
         display_name = choices[0][0] if choices else package
         apps.append(InstalledApp(
