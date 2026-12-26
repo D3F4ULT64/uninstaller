@@ -18,7 +18,7 @@ PySide6's current Qt for Python support includes Linux aarch64; **64-bit Raspber
 
 ~~~bash
 sudo apt update
-sudo apt install -y python3-venv python3-pip policykit-1
+sudo apt install -y python3-venv python3-pip policykit-1 libegl1 libgl1 libopengl0 libdbus-1-3 libxkbcommon0 libxcb-cursor0
 cd uninstaller
 python3 -m venv .venv
 source .venv/bin/activate
