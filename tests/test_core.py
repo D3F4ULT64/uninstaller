@@ -37,7 +37,7 @@ class CoreTests(unittest.TestCase):
                 '{"name":"Example","owned_paths":["bin"]}', encoding="utf-8"
             )
             plan = core.build_file_removal_plan(executable)
-            self.assertEqual(plan.targets, [owned])
+            self.assertEqual(plan.targets, [owned.resolve()])
 
     def test_manifest_rejects_parent_traversal(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
