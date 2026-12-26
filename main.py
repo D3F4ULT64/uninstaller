@@ -1,235 +1,348 @@
 #!/usr/bin/env python3
-"""A cautious, GUI-based uninstaller with Git repository detection."""
-
+"""Cross-platform desktop uninstaller built with PySide6 / Qt 6."""
 from __future__ import annotations
 
-import json
-import os
-import shutil
-import subprocess
-import tkinter as tk
+import platform
+import sys
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
+    QStatusBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from uninstaller_core import (
+    CommandError, DependencyReport, InstalledApp, apt_removal_preview,
+    build_file_removal_plan, discover_installed_apps, find_managed_app_for_file, scan_dependencies,
+    uninstall_app, uninstall_file_plan,
+)
 
 
-MANIFEST_NAME = ".uninstaller-manifest.json"
-
-
-class UninstallPlan:
-    def __init__(self, selected: Path, targets: list[Path], reason: str, app_name: str):
-        self.selected = selected
-        self.targets = targets
-        self.reason = reason
-        self.app_name = app_name
-
-
-def _git_root(selected: Path) -> Path | None:
-    """Return the worktree root for a selected file, if it is in a Git worktree."""
-    start = selected if selected.is_dir() else selected.parent
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-            check=True, capture_output=True, text=True, timeout=5,
-        )
-        root = Path(result.stdout.strip()).resolve()
-        selected_real = selected.resolve()
-        if selected_real == root or root in selected_real.parents:
-            return root
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return None
-
-
-def _is_dangerous(target: Path) -> bool:
-    """Block broad or especially sensitive deletion targets."""
-    resolved = target.resolve()
-    home = Path.home().resolve()
-    cwd = Path.cwd().resolve()
-    forbidden = {Path("/").resolve(), home, cwd}
-    if resolved in forbidden:
-        return True
-    if resolved == Path(resolved.anchor):
-        return True
-    if resolved in home.parents:
-        return True
-    return False
-
-
-def _manifest_plan(selected: Path) -> UninstallPlan | None:
-    for folder in (selected.parent, *selected.parent.parents):
-        manifest = folder / MANIFEST_NAME
-        if not manifest.is_file():
-            continue
-        try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-            entries = data.get("owned_paths")
-            if not isinstance(entries, list) or not entries:
-                raise ValueError("'owned_paths' must be a non-empty list")
-            targets: list[Path] = []
-            base = folder.resolve()
-            for entry in entries:
-                if not isinstance(entry, str) or not entry.strip():
-                    raise ValueError("Every owned_paths entry must be a non-empty string")
-                raw = Path(entry)
-                if raw.is_absolute():
-                    raise ValueError(f"Absolute manifest path is not allowed: {entry}")
-                target = (base / raw).resolve()
-                if target == base or base not in target.parents:
-                    raise ValueError(f"Path escapes installation directory: {entry}")
-                if target.exists() or target.is_symlink():
-                    targets.append(target)
-            if not targets:
-                raise ValueError("None of the manifest paths currently exist")
-            return UninstallPlan(
-                selected, targets, f"Tracked installation manifest: {manifest}",
-                str(data.get("name") or folder.name),
-            )
-        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"Could not use {manifest}: {exc}") from exc
-    return None
-
-
-def build_plan(selected: Path) -> UninstallPlan:
-    if not selected.exists() and not selected.is_symlink():
-        raise ValueError("The selected path no longer exists.")
-    if selected.is_symlink():
-        raise ValueError("For safety, select the real file/folder rather than a symbolic link.")
-
-    repo = _git_root(selected)
-    if repo:
-        return UninstallPlan(selected, [repo], "Selected item belongs to a Git repository.", repo.name)
-
-    tracked = _manifest_plan(selected)
-    if tracked:
-        return tracked
-
-    return UninstallPlan(
-        selected, [selected], "No repository or install manifest found; only the selected item will be removed.",
-        selected.name,
-    )
-
-
-def remove_target(target: Path) -> None:
-    if target.is_symlink():
-        target.unlink()
-    elif target.is_dir():
-        shutil.rmtree(target)
-    elif target.exists():
-        target.unlink()
-
-
-class UninstallerApp(tk.Tk):
-    def __init__(self):
+class UninstallerWindow(QMainWindow):
+    def __init__(self) -> None:
         super().__init__()
-        self.title("Uninstaller")
-        self.geometry("720x500")
-        self.minsize(560, 400)
-        self.selected: Path | None = None
-        self.plan: UninstallPlan | None = None
+        self.setWindowTitle("Uninstaller")
+        self.resize(1120, 740)
+        self.setMinimumSize(820, 560)
+        self.apps: list[InstalledApp] = []
+        self.by_key: dict[str, InstalledApp] = {}
+        self.file_entries: dict[str, InstalledApp] = {}
+        self.current: InstalledApp | None = None
         self._build_ui()
+        self.refresh_apps()
 
-    def _build_ui(self):
-        outer = ttk.Frame(self, padding=18)
-        outer.pack(fill="both", expand=True)
+    def _build_ui(self) -> None:
+        central = QWidget(self)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(22, 18, 22, 18)
+        root.setSpacing(12)
 
-        ttk.Label(outer, text="Uninstaller", font=("TkDefaultFont", 20, "bold")).pack(anchor="w")
-        ttk.Label(
-            outer,
-            text="Choose an installed file. If it belongs to a Git repository, the entire checkout is selected.",
-            wraplength=660,
-        ).pack(anchor="w", pady=(5, 14))
+        heading = QHBoxLayout()
+        title_col = QVBoxLayout()
+        title = QLabel("Installed applications")
+        title.setObjectName("pageTitle")
+        subtitle = QLabel(f"Discover, inspect and remove software · {platform.system()} {platform.machine()}")
+        subtitle.setObjectName("subtitle")
+        title_col.addWidget(title)
+        title_col.addWidget(subtitle)
+        heading.addLayout(title_col)
+        heading.addStretch(1)
+        self.refresh_button = QPushButton("Refresh list")
+        self.refresh_button.clicked.connect(self.refresh_apps)
+        heading.addWidget(self.refresh_button)
+        root.addLayout(heading)
 
-        pick_row = ttk.Frame(outer)
-        pick_row.pack(fill="x")
-        self.path_var = tk.StringVar(value="No file selected")
-        ttk.Entry(pick_row, textvariable=self.path_var, state="readonly").pack(
-            side="left", fill="x", expand=True
-        )
-        ttk.Button(pick_row, text="Choose file…", command=self.choose_file).pack(side="left", padx=(8, 0))
+        toolbar = QHBoxLayout()
+        self.search_box = QLineEdit()
+        self.search_box.setPlaceholderText("Search installed applications…")
+        self.search_box.textChanged.connect(self.apply_filters)
+        toolbar.addWidget(self.search_box, 1)
+        self.source_filter = QComboBox()
+        self.source_filter.addItem("All sources")
+        self.source_filter.currentTextChanged.connect(self.apply_filters)
+        self.source_filter.setMinimumWidth(190)
+        toolbar.addWidget(self.source_filter)
+        self.choose_file_button = QPushButton("Select executable / file…")
+        self.choose_file_button.clicked.connect(self.choose_file)
+        toolbar.addWidget(self.choose_file_button)
+        root.addLayout(toolbar)
 
-        ttk.Label(outer, text="Removal preview", font=("TkDefaultFont", 12, "bold")).pack(
-            anchor="w", pady=(18, 6)
-        )
-        self.preview = tk.Text(outer, height=12, wrap="word", state="disabled")
-        self.preview.pack(fill="both", expand=True)
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Application / package", "Version", "Source", "Publisher"])
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSortingEnabled(True)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().setMinimumSectionSize(105)
+        self.table.horizontalHeader().resizeSection(0, 340)
+        self.table.horizontalHeader().resizeSection(1, 140)
+        self.table.horizontalHeader().resizeSection(2, 190)
+        self.table.itemSelectionChanged.connect(self.selection_changed)
+        splitter.addWidget(self.table)
 
-        bottom = ttk.Frame(outer)
-        bottom.pack(fill="x", pady=(14, 0))
-        self.status_var = tk.StringVar(value="Nothing will be deleted until you review and confirm.")
-        ttk.Label(bottom, textvariable=self.status_var, wraplength=420).pack(side="left", fill="x", expand=True)
-        self.uninstall_button = ttk.Button(
-            bottom, text="Uninstall…", command=self.confirm_uninstall, state="disabled"
-        )
-        self.uninstall_button.pack(side="right")
+        detail_panel = QWidget()
+        detail_layout = QVBoxLayout(detail_panel)
+        detail_layout.setContentsMargins(0, 10, 0, 0)
+        action_row = QHBoxLayout()
+        self.details_heading = QLabel("Application details")
+        self.details_heading.setObjectName("sectionTitle")
+        action_row.addWidget(self.details_heading)
+        action_row.addStretch(1)
+        self.scan_button = QPushButton("Scan dependencies")
+        self.scan_button.setEnabled(False)
+        self.scan_button.clicked.connect(self.scan_selected)
+        self.uninstall_button = QPushButton("Uninstall selected…")
+        self.uninstall_button.setObjectName("dangerButton")
+        self.uninstall_button.setEnabled(False)
+        self.uninstall_button.clicked.connect(self.uninstall_selected)
+        action_row.addWidget(self.scan_button)
+        action_row.addWidget(self.uninstall_button)
+        detail_layout.addLayout(action_row)
 
-    def _show_preview(self, text: str):
-        self.preview.configure(state="normal")
-        self.preview.delete("1.0", "end")
-        self.preview.insert("1.0", text)
-        self.preview.configure(state="disabled")
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        self.details.setPlaceholderText("Select an application to view its details and uninstall information.")
+        self.details.setMaximumBlockCount(5000)
+        detail_layout.addWidget(self.details, 1)
+        splitter.addWidget(detail_panel)
+        splitter.setSizes([440, 230])
+        root.addWidget(splitter, 1)
 
-    def choose_file(self):
-        chosen = filedialog.askopenfilename(title="Select a file to uninstall")
-        if not chosen:
-            return
-        self.selected = Path(chosen).absolute()
-        self.path_var.set(str(self.selected))
+        self.setCentralWidget(central)
+        self.setStatusBar(QStatusBar(self))
+        self.statusBar().showMessage("Ready")
+        self.setStyleSheet("""
+            QMainWindow, QWidget { background: #171a20; color: #e8eaf0; font-size: 13px; }
+            QLabel#pageTitle { font-size: 25px; font-weight: 700; color: #ffffff; }
+            QLabel#subtitle { color: #aab2c0; font-size: 12px; }
+            QLabel#sectionTitle { font-size: 15px; font-weight: 650; }
+            QLineEdit, QComboBox, QPlainTextEdit, QTableWidget {
+                background: #20252e; border: 1px solid #353d49; border-radius: 7px;
+                padding: 7px; selection-background-color: #345b8c;
+            }
+            QHeaderView::section { background: #252b35; color: #cbd2de; padding: 8px; border: 0; }
+            QTableWidget { gridline-color: #303744; alternate-background-color: #1d222b; }
+            QPushButton { background: #2b3441; border: 1px solid #414d5d; border-radius: 7px; padding: 8px 13px; }
+            QPushButton:hover { background: #374456; }
+            QPushButton:disabled { color: #6d7480; background: #232832; }
+            QPushButton#dangerButton { background: #8e343b; border-color: #a64a51; font-weight: 650; }
+            QPushButton#dangerButton:hover { background: #a33e47; }
+            QStatusBar { color: #aab2c0; }
+        """)
+
+    def refresh_apps(self) -> None:
+        self.refresh_button.setEnabled(False)
+        self.statusBar().showMessage("Scanning installed applications and packages…")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            self.plan = build_plan(self.selected)
-            lines = [
-                f"Application / target: {self.plan.app_name}",
-                f"Detection: {self.plan.reason}",
-                "",
-                "The following path(s) will be permanently deleted:",
-                *[f"  • {p}" for p in self.plan.targets],
-                "",
-                "Check these paths carefully before continuing.",
-            ]
-            blocked = [p for p in self.plan.targets if _is_dangerous(p)]
-            if blocked:
-                lines.extend(["", "BLOCKED: a target is a protected location."])
-                self.uninstall_button.configure(state="disabled")
+            self.apps = discover_installed_apps()
+            # Keep selected loose files in the list until the next refresh.
+            self.apps.extend(self.file_entries.values())
+            self.by_key = {app.key: app for app in self.apps}
+            self._populate_sources()
+            self.apply_filters()
+            self.statusBar().showMessage(f"Found {len(self.apps):,} installed records")
+        except Exception as exc:  # discovery errors are visible rather than fatal
+            self.statusBar().showMessage(f"Discovery error: {exc}")
+            QMessageBox.warning(self, "Discovery warning", str(exc))
+        finally:
+            QApplication.restoreOverrideCursor()
+            self.refresh_button.setEnabled(True)
+
+    def _populate_sources(self) -> None:
+        current = self.source_filter.currentText()
+        sources = sorted({app.source for app in self.apps}, key=str.casefold)
+        self.source_filter.blockSignals(True)
+        self.source_filter.clear()
+        self.source_filter.addItem("All sources")
+        self.source_filter.addItems(sources)
+        index = self.source_filter.findText(current)
+        if index >= 0:
+            self.source_filter.setCurrentIndex(index)
+        self.source_filter.blockSignals(False)
+
+    def apply_filters(self) -> None:
+        query = self.search_box.text().casefold().strip()
+        source = self.source_filter.currentText()
+        selected_key = self.current.key if self.current else None
+        rows = [app for app in self.apps
+                if (source == "All sources" or app.source == source)
+                and (not query or query in app.name.casefold() or query in app.publisher.casefold()
+                     or query in app.version.casefold() or query in app.location.casefold())]
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(len(rows))
+        for row, app in enumerate(rows):
+            values = (app.name, app.version, app.source, app.publisher)
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if col == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, app.key)
+                self.table.setItem(row, col, item)
+        self.table.setSortingEnabled(True)
+        self.table.sortItems(0, Qt.SortOrder.AscendingOrder)
+        self.current = None
+        self.scan_button.setEnabled(False)
+        self.uninstall_button.setEnabled(False)
+        self.details.clear()
+        if selected_key:
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                if item and item.data(Qt.ItemDataRole.UserRole) == selected_key:
+                    self.table.selectRow(row)
+                    break
+
+    def selection_changed(self) -> None:
+        selected = self.table.selectedItems()
+        if not selected:
+            self.current = None
+            self.scan_button.setEnabled(False)
+            self.uninstall_button.setEnabled(False)
+            return
+        key = self.table.item(selected[0].row(), 0).data(Qt.ItemDataRole.UserRole)
+        self.current = self.by_key.get(key)
+        if not self.current:
+            return
+        self.details.setPlainText(self.current.details())
+        self.details_heading.setText(self.current.name)
+        self.scan_button.setEnabled(True)
+        self.uninstall_button.setEnabled(self.current.uninstallable)
+        if not self.current.uninstallable:
+            self.statusBar().showMessage("This entry has no registered uninstaller.")
+
+    def choose_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choose an executable or file", str(Path.home()),
+            "Programs and executables (*.exe *.com *.bat *.cmd *.sh *.AppImage *.bin *.run);;All files (*)",
+        )
+        if not path:
+            return
+        candidate = Path(path)
+        managed = find_managed_app_for_file(candidate, self.apps)
+        if managed:
+            self.search_box.clear()
+            self.source_filter.setCurrentIndex(0)
+            self.apply_filters()
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                if item and item.data(Qt.ItemDataRole.UserRole) == managed.key:
+                    self.table.selectRow(row)
+                    break
+            self.statusBar().showMessage(
+                f"Matched this executable to the registered {managed.source} uninstall record: {managed.name}."
+            )
+            return
+        key = f"file:{candidate.absolute()}"
+        app = InstalledApp(
+            key=key, name=candidate.name, version="", source="Selected file / portable program",
+            location=str(candidate), command="file-remove", metadata={"path": str(candidate)},
+        )
+        self.file_entries[key] = app
+        self.apps = [entry for entry in self.apps if entry.key != key] + [app]
+        self.by_key[key] = app
+        self._populate_sources()
+        self.apply_filters()
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item and item.data(Qt.ItemDataRole.UserRole) == key:
+                self.table.selectRow(row)
+                break
+        self.statusBar().showMessage("Loose executable selected. A file alone does not reveal everything its installer added.")
+
+    def scan_selected(self) -> None:
+        app = self.current
+        if not app:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        self.scan_button.setEnabled(False)
+        try:
+            if app.source == "Selected file / portable program":
+                plan = build_file_removal_plan(Path(app.metadata["path"]))
+                report = DependencyReport(notes=[plan.explanation] + [f"Removal target: {p}" for p in plan.targets])
             else:
-                self.uninstall_button.configure(state="normal")
-            self._show_preview("\n".join(lines))
-            self.status_var.set("Preview ready. No files have been changed.")
-        except (ValueError, OSError) as exc:
-            self.plan = None
-            self.uninstall_button.configure(state="disabled")
-            self._show_preview(f"Unable to prepare a safe uninstall plan:\n\n{exc}")
-            self.status_var.set("Choose a different file or fix the installation manifest.")
+                report = scan_dependencies(app)
+            lines = ["DEPENDENCIES", "=============="]
+            lines.append("Required by this app:\n" + ("\n".join(f"  • {x}" for x in report.dependencies) or "  (not reported)"))
+            lines.append("\nOther installed packages that depend on it:\n" + ("\n".join(f"  • {x}" for x in report.dependents) or "  (none found / not reported)"))
+            lines.append("\nNotes:\n" + ("\n".join(f"  • {x}" for x in report.notes) or "  No additional notes."))
+            self.details.setPlainText(app.details() + "\n\n" + "\n".join(lines))
+            self.statusBar().showMessage("Dependency scan completed")
+        except Exception as exc:
+            QMessageBox.warning(self, "Dependency scan failed", str(exc))
+        finally:
+            QApplication.restoreOverrideCursor()
+            self.scan_button.setEnabled(self.current is not None)
 
-    def confirm_uninstall(self):
-        plan = self.plan
-        if not plan:
-            return
-        if any(_is_dangerous(p) for p in plan.targets):
-            messagebox.showerror("Blocked", "A target points to a protected location.")
-            return
-        listing = "\n".join(str(p) for p in plan.targets)
-        if not messagebox.askyesno(
-            "Confirm permanent deletion",
-            f"This cannot be undone. Delete the following?\n\n{listing}\n\nContinue?",
-            icon="warning",
-        ):
+    def uninstall_selected(self) -> None:
+        app = self.current
+        if not app:
             return
         try:
-            # Re-check targets immediately before deleting.
-            for target in plan.targets:
-                if _is_dangerous(target):
-                    raise ValueError(f"Protected target: {target}")
-            for target in sorted(plan.targets, key=lambda p: len(p.parts), reverse=True):
-                remove_target(target)
-            self.plan = None
-            self.uninstall_button.configure(state="disabled")
-            self._show_preview("Uninstall completed. The selected target(s) were removed.")
-            self.path_var.set("No file selected")
-            self.status_var.set("Uninstall completed.")
-            messagebox.showinfo("Finished", "The selected installation target(s) were removed.")
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Uninstall failed", str(exc))
-            self.status_var.set("Uninstall failed. Check permissions and try again.")
+            if app.source == "Selected file / portable program":
+                plan = build_file_removal_plan(Path(app.metadata["path"]))
+                preview = [plan.explanation, "", "Permanent removal target(s):"]
+                preview.extend(f"  • {target}" for target in plan.targets)
+                preview.extend(["", "No other files or packages can be inferred unless a Git checkout or installation manifest identifies them."])
+                answer = QMessageBox.warning(
+                    self, "Confirm file removal", "\n".join(preview),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+                result_text = uninstall_file_plan(plan)
+            else:
+                extra = ""
+                if app.source.startswith("APT"):
+                    extra = "\n\nAPT removal simulation:\n" + apt_removal_preview(str(app.metadata["package"]))
+                elif app.source.startswith("Python pip"):
+                    report = scan_dependencies(app)
+                    extra = "\n\nPackages depending on this distribution:\n" + (
+                        "\n".join(report.dependents) if report.dependents else "None detected"
+                    ) + "\n\nOnly the selected distribution will be passed to pip uninstall."
+                elif app.source == "Windows registry":
+                    extra = "\n\nRegistered uninstall command:\n" + str(app.command)
+                elif app.source == "Windows Store / MSIX":
+                    extra = "\n\nWindows will remove the selected MSIX package."
+                elif app.source.startswith("Homebrew"):
+                    report = scan_dependencies(app)
+                    extra = "\n\nInstalled dependents:\n" + ("\n".join(report.dependents) or "None detected")
+                message = f"Uninstall {app.name} ({app.version or 'version unknown'})?\n\nSource: {app.source}{extra}\n\nContinue?"
+                answer = QMessageBox.warning(
+                    self, "Confirm uninstall", message,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                result_text = uninstall_app(app)
+            QMessageBox.information(self, "Uninstall started / completed", result_text[:12000])
+            if app.source == "Selected file / portable program":
+                self.file_entries.pop(app.key, None)
+            self.current = None
+            self.refresh_apps()
+        except (CommandError, OSError, ValueError, KeyError) as exc:
+            QMessageBox.critical(self, "Uninstall failed", str(exc))
+            self.statusBar().showMessage("Uninstall failed; no success was reported")
+        finally:
+            QApplication.restoreOverrideCursor()
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setApplicationName("Uninstaller")
+    app.setOrganizationName("D3F4ULT64")
+    app.setFont(QFont("Segoe UI" if platform.system() == "Windows" else "Sans Serif", 10))
+    window = UninstallerWindow()
+    window.show()
+    return app.exec()
 
 
 if __name__ == "__main__":
-    UninstallerApp().mainloop()
+    raise SystemExit(main())
