@@ -55,7 +55,7 @@ class CoreTests(unittest.TestCase):
     def test_apt_discovery_skips_removed_config_only_packages(self) -> None:
         fake = subprocess.CompletedProcess(
             args=["dpkg-query"], returncode=0,
-            stdout="installed-app\\t2.0\\tno\\tinstalled\\nremoved-app\\t1.0\\tno\\tconfig-files\\n",
+            stdout="installed-app\t2.0\tno\tinstalled\nremoved-app\t1.0\tno\tconfig-files\n",
             stderr="",
         )
         with patch.object(core.shutil, "which", return_value="/usr/bin/dpkg-query"), \
