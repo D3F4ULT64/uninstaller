@@ -124,10 +124,6 @@ class UninstallerWindow(QMainWindow):
         self.storage_bar.setValue(0)
         self.storage_bar.setTextVisible(False)
         self.storage_bar.setFixedHeight(14)
-        self.storage_bar.setSizePolicy(
-            self.storage_bar.sizePolicy().Policy.Expanding,
-            self.storage_bar.sizePolicy().Policy.Fixed,
-        )
         self.storage_percentage = QLabel("--%")
         self.storage_percentage.setObjectName("storagePercentage")
         self.storage_percentage.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
