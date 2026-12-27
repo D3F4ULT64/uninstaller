@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import platform
+import shutil
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
+    QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
     QStatusBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -114,6 +115,33 @@ class UninstallerWindow(QMainWindow):
         splitter.setSizes([440, 230])
         root.addWidget(splitter, 1)
 
+        # Storage meter: the disk containing the current user's home directory.
+        storage_row = QHBoxLayout()
+        storage_row.setSpacing(12)
+        self.storage_bar = QProgressBar()
+        self.storage_bar.setObjectName("storageBar")
+        self.storage_bar.setRange(0, 100)
+        self.storage_bar.setValue(0)
+        self.storage_bar.setTextVisible(False)
+        self.storage_bar.setFixedHeight(14)
+        self.storage_bar.setSizePolicy(
+            self.storage_bar.sizePolicy().Policy.Expanding,
+            self.storage_bar.sizePolicy().Policy.Fixed,
+        )
+        self.storage_percentage = QLabel("--%")
+        self.storage_percentage.setObjectName("storagePercentage")
+        self.storage_percentage.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.storage_percentage.setMinimumWidth(52)
+        storage_row.addWidget(self.storage_bar, 1)
+        storage_row.addWidget(self.storage_percentage)
+        root.addLayout(storage_row)
+
+        self.storage_timer = QTimer(self)
+        self.storage_timer.setInterval(15000)
+        self.storage_timer.timeout.connect(self._refresh_storage_usage)
+        self.storage_timer.start()
+        self._refresh_storage_usage()
+
         self.setCentralWidget(central)
         self.setStatusBar(QStatusBar(self))
         self.statusBar().showMessage("Ready")
@@ -128,6 +156,12 @@ class UninstallerWindow(QMainWindow):
             }
             QHeaderView::section { background: #252b35; color: #cbd2de; padding: 8px; border: 0; }
             QTableWidget { gridline-color: #303744; alternate-background-color: #1d222b; }
+            QProgressBar#storageBar {
+                background: #252b35; border: 1px solid #414b5a; border-radius: 6px;
+                padding: 1px;
+            }
+            QProgressBar#storageBar::chunk { background: #4d91dc; border-radius: 4px; }
+            QLabel#storagePercentage { color: #dce5f2; font-weight: 700; }
             QPushButton { background: #2b3441; border: 1px solid #414d5d; border-radius: 7px; padding: 8px 13px; }
             QPushButton:hover { background: #374456; }
             QPushButton:disabled { color: #6d7480; background: #232832; }
@@ -135,6 +169,38 @@ class UninstallerWindow(QMainWindow):
             QPushButton#dangerButton:hover { background: #a33e47; }
             QStatusBar { color: #aab2c0; }
         """)
+
+    @staticmethod
+    def _format_bytes(value: int) -> str:
+        units = ("B", "KiB", "MiB", "GiB", "TiB", "PiB")
+        amount = float(value)
+        for unit in units:
+            if amount < 1024 or unit == units[-1]:
+                return f"{amount:.1f} {unit}"
+            amount /= 1024
+        return f"{amount:.1f} PiB"
+
+    def _refresh_storage_usage(self) -> None:
+        """Update the storage meter for the volume containing the user's home folder."""
+        home = Path.home()
+        try:
+            usage = shutil.disk_usage(home)
+            percentage = round((usage.used / usage.total) * 100) if usage.total else 0
+            self.storage_bar.setValue(max(0, min(100, percentage)))
+            self.storage_percentage.setText(f"{percentage}%")
+            description = (
+                f"Storage used on the volume containing {home}: "
+                f"{self._format_bytes(usage.used)} used of "
+                f"{self._format_bytes(usage.total)} total "
+                f"({self._format_bytes(usage.free)} free)."
+            )
+            self.storage_bar.setToolTip(description)
+            self.storage_percentage.setToolTip(description)
+        except OSError as exc:
+            self.storage_bar.setValue(0)
+            self.storage_percentage.setText("--%")
+            self.storage_bar.setToolTip(f"Unable to read disk usage for {home}: {exc}")
+            self.storage_percentage.setToolTip(f"Unable to read disk usage for {home}: {exc}")
 
     def refresh_apps(self) -> None:
         self.refresh_button.setEnabled(False)
